@@ -3,7 +3,7 @@
  * 
  * This registry can work in two modes:
  * 1. Dynamic Mode: Loads tools from Python manifest (preferred)
- * 2. Static Mode: Falls back to hardcoded tools if manifest unavailable
+ * 2. Fallback Mode: Returns minimal demo tools when Python is unavailable
  */
 
 import { logger } from '../utils/logger.js';
@@ -22,11 +22,71 @@ export interface MCPTool {
 }
 
 /**
- * Hybrid tool registry that prefers dynamic tools but can fall back to static
+ * Fallback tools for when Python listener is unavailable
+ */
+const FALLBACK_TOOLS: MCPTool[] = [
+  {
+    definition: {
+      name: 'help',
+      description: 'Get help and available tools information',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tool: {
+            type: 'string',
+            description: 'Optional: specific tool name to get help for'
+          }
+        }
+      }
+    },
+    handler: async (args: unknown) => {
+      const params = args as Record<string, unknown> | undefined;
+      const toolName = params?.tool as string | undefined;
+      
+      if (toolName) {
+        return {
+          content: [{
+            type: 'text',
+            text: `Help for tool: ${toolName}\n\nNote: This is running in fallback mode because the Unreal Engine Python listener is not available. For full functionality, please start Unreal Engine with the UEMCP plugin loaded.`
+          }]
+        };
+      }
+      
+      return {
+        content: [{
+          type: 'text',
+          text: `UEMCP Server - Fallback Mode\n\nAvailable Tools:\n- help: Get help information\n\n⚠️ Limited Functionality: The server is running in fallback mode because the Unreal Engine Python listener is not available at http://localhost:8765.\n\nTo enable full functionality:\n1. Start Unreal Engine 5.1+ with your project\n2. Install and enable the UEMCP plugin\n3. The server will automatically connect and load 36+ tools for Unreal Engine control`
+        }]
+      };
+    }
+  },
+  {
+    definition: {
+      name: 'test_connection',
+      description: 'Test connection to the server',
+      inputSchema: {
+        type: 'object',
+        properties: {}
+      }
+    },
+    handler: async () => {
+      return {
+        content: [{
+          type: 'text',
+          text: '✓ Server connection successful\n\nNote: Running in fallback mode. Unreal Engine Python listener not available.'
+        }]
+      };
+    }
+  }
+];
+
+/**
+ * Hybrid tool registry that prefers dynamic tools but can fall back to demo tools
  */
 export class HybridToolRegistry {
   private dynamicRegistry: DynamicToolRegistry | null = null;
   private isDynamic = false;
+  private isFallback = false;
 
   constructor(private pythonBridge?: PythonBridge) {}
 
@@ -52,13 +112,16 @@ export class HybridToolRegistry {
           return;
         }
       } catch (error) {
-        logger.warn('Failed to load dynamic tools, falling back to static:', {
+        logger.warn('Failed to load dynamic tools, using fallback tools:', {
         error: error instanceof Error ? error.message : String(error)
       });
       }
     }
 
-    throw new Error('Unable to load tools from Python manifest. Ensure Python listener is running.');
+    // Fallback to static demo tools instead of throwing error
+    this.isFallback = true;
+    logger.info('✓ Using fallback tool definitions (Python listener not available)');
+    logger.info(`Loaded ${FALLBACK_TOOLS.length} demo tools`);
   }
 
   /**
@@ -90,6 +153,11 @@ export class HybridToolRegistry {
         }
       }));
     }
+    
+    if (this.isFallback) {
+      return FALLBACK_TOOLS;
+    }
+    
     return [];
   }
 
@@ -116,6 +184,11 @@ export class HybridToolRegistry {
         };
       }
     }
+    
+    if (this.isFallback) {
+      return FALLBACK_TOOLS.find(t => t.definition.name === name);
+    }
+    
     return undefined;
   }
 
@@ -125,6 +198,9 @@ export class HybridToolRegistry {
   getToolCount(): number {
     if (this.isDynamic && this.dynamicRegistry) {
       return this.dynamicRegistry.getTools().length;
+    }
+    if (this.isFallback) {
+      return FALLBACK_TOOLS.length;
     }
     return 0;
   }
@@ -148,6 +224,14 @@ export class HybridToolRegistry {
       }
     }
     
+    if (this.isFallback) {
+      return {
+        total: FALLBACK_TOOLS.length,
+        categories: { 'Demo': FALLBACK_TOOLS.length },
+        mode: 'fallback'
+      };
+    }
+    
     return { total: 0, categories: {}, mode: 'none' };
   }
 
@@ -156,6 +240,13 @@ export class HybridToolRegistry {
    */
   isDynamicMode(): boolean {
     return this.isDynamic;
+  }
+
+  /**
+   * Check if running in fallback mode
+   */
+  isFallbackMode(): boolean {
+    return this.isFallback;
   }
 
   /**
